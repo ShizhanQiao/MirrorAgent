@@ -1,0 +1,10 @@
+[Unit]
+Description=每天 04:00 魔镜做梦（整理记忆）
+
+[Timer]
+OnCalendar=*-*-* 04:00:00
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target

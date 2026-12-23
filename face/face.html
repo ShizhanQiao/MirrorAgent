@@ -1,0 +1,1391 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>Mirror Face</title>
+<style>
+  /* 魔镜表情球 v3 + MirrorAgent 开机启动动画。
+     状态：off（不画，深睡/投屏时省 CPU）/ sleep（小睡）/ drowsy（犯困）/ idle（待命，会到处跑）
+           / listening（在听）/ thinking（在想）/ speaking（在说）
+           + boot（开机动画：MirrorAgent 品牌揭示 → 能量聚合化身小黄球；开机自动播，也支持 echo boot > state 随时重播）
+     性能：J1900 渲染弱 → 每个部件是独立 HTML 图层，渐变只画一次，
+           动画只改 transform / opacity（合成器搬图层，不重新光栅化）；开机动画结束后 #boot display:none 零开销。
+     图层嵌套（每层只管一件事，避免 transition 和 animation 抢同一个 transform）：
+       #roam 满屏游走(JS) > #lean 跑动时前倾(JS) > #hop 跳/醒来伸懒腰 > #pose 状态姿态
+       > #nod 犯困点头 > #breath 呼吸 > #body 球体 */
+  :root {
+    --c1: #fff8c4; --c2: #ffd94a; --c3: #f6a821; --c4: #d9780a;
+    --ink: #3b230c; --mouth: #5b1d10; --halo: 255,196,64;
+    --t: 900ms cubic-bezier(.45,.05,.25,1);
+  }
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; cursor: none; }
+  #stage { position: absolute; left: 50%; top: 50%; width: 1080px; height: 1920px; transform-origin: 0 0; }
+  .off #stage { display: none; }
+  #stage div, #stage svg { position: absolute; box-sizing: border-box; }
+  .anim { will-change: transform, opacity; }
+  .z0 { width: 0; height: 0; }
+  .full { left: 0; top: 0; width: 640px; height: 640px; }
+
+  #roam { left: 540px; top: 900px; transition: opacity 420ms ease; }
+  #lean { transition: transform 350ms ease; }
+
+  #halo { width: 1000px; height: 1000px; margin: -500px 0 0 -500px; border-radius: 50%;
+          background: radial-gradient(circle closest-side, rgba(var(--halo),.5) 50%, rgba(var(--halo),.12) 76%, rgba(var(--halo),0) 100%);
+          animation: haloPulse 4.2s ease-in-out infinite; transition: opacity var(--t); opacity: .7; }
+  .ring { width: 680px; height: 680px; margin: -340px 0 0 -340px; border-radius: 50%;
+          border: 7px solid rgb(var(--halo)); opacity: 0; }
+
+  #hop, #nod, #breath { transform-origin: 0 320px; }
+  #pose { transition: transform var(--t); }
+  #breath { animation: breath 4.2s ease-in-out infinite; }
+
+  #body { width: 640px; height: 640px; left: -320px; top: -320px; border-radius: 50%;
+          background: radial-gradient(circle farthest-side at 36% 30%, var(--c1) 0%, var(--c2) 36%, var(--c3) 80%, var(--c4) 100%);
+          box-shadow: inset -26px -34px 64px rgba(190,90,0,.38); }
+  #shine { width: 240px; height: 130px; left: 92px; top: 66px; border-radius: 50%;
+           background: radial-gradient(ellipse closest-side, rgba(255,255,255,.8), rgba(255,255,255,0));
+           transform: rotate(-32deg); }
+
+  /* ---- 眼睛（坐标相对球体左上角，球心 320,320）---- */
+  #eyes { transition: transform 600ms cubic-bezier(.4,.1,.2,1); }
+  #gaze { transition: transform 450ms ease; }
+  .blinker { top: 170px; width: 72px; height: 150px; animation: blink 6.5s infinite; }
+  #bl { left: 206px; }  #br { left: 362px; }
+  #br { animation-delay: .04s; }
+  .eyeOpen { width: 72px; height: 150px; border-radius: 50%; background: var(--ink);
+             transform-origin: 50% 62%; transition: transform 380ms ease, opacity 300ms ease; }
+  .eyeOpen::before, .eyeOpen::after { content: ""; position: absolute; border-radius: 50%; background: #fff; }
+  .eyeOpen::before { left: 14px; top: 22px; width: 24px; height: 32px; opacity: .92; }
+  .eyeOpen::after  { left: 42px; top: 64px; width: 11px; height: 11px; opacity: .8; }
+  #closed { left: 180px; top: 230px; width: 280px; height: 50px; opacity: 0; transition: opacity 300ms ease; }
+  .lid { left: -10px; top: 46px; width: 92px; height: 16px; border-radius: 8px; background: var(--ink); opacity: 0;
+         transition: opacity 300ms ease; }
+  .brow { top: 112px; width: 96px; height: 34px; opacity: 0; transition: transform 500ms ease, opacity 400ms ease; }
+  #browL { left: 194px; }  #browR { left: 350px; }
+
+  .cheek { width: 130px; height: 70px; top: 328px; border-radius: 50%; opacity: .3;
+           background: radial-gradient(ellipse closest-side, rgba(255,120,120,.85), rgba(255,120,120,0));
+           transition: opacity var(--t); }
+  #ckl { left: 100px; }  #ckr { left: 410px; }
+
+  /* ---- 嘴 ---- */
+  #mSmile { left: 240px; top: 380px; width: 160px; height: 70px; transition: transform 450ms ease, opacity 350ms ease; }
+  #mOpenT { left: 255px; top: 392px; width: 130px; height: 100px; transform-origin: 50% 0;
+            opacity: 0; transform: scale(.4,.3); transition: transform 450ms ease, opacity 350ms ease; }
+  #mOpenA { left: 0; top: 0; width: 130px; height: 100px; transform-origin: 50% 0; }
+  #mOpen  { left: 0; top: 0; width: 130px; height: 100px; overflow: hidden; background: var(--mouth);
+            border-radius: 26px 26px 65px 65px / 24px 24px 76px 76px; }
+  #tongue { left: 30px; top: 56px; width: 70px; height: 62px; border-radius: 50%; background: #ff7d8c; }
+  #mSleep { left: 294px; top: 404px; width: 52px; height: 62px; border-radius: 50%; background: var(--mouth);
+            opacity: 0; transition: opacity 400ms ease; }
+  #bubble { left: 332px; top: 368px; width: 96px; height: 96px; border-radius: 50%; opacity: 0;
+            transform-origin: 0 100%; transition: opacity 500ms ease;
+            border: 3px solid rgba(255,255,255,.75);
+            background: radial-gradient(circle at 34% 32%, rgba(255,255,255,.95) 0 9%, rgba(255,255,255,0) 16%),
+                        radial-gradient(circle closest-side, rgba(190,235,255,.10) 55%, rgba(190,235,255,.45) 100%); }
+
+  /* ---- 跟着球走的小东西 ---- */
+  #dots { opacity: 0; transition: opacity 600ms ease; }
+  #dotSpin { animation: spin 2.2s linear infinite; }
+  .dot { border-radius: 50%; background: #ffe680; animation: dotPulse 1.1s ease-in-out infinite; }
+  #zzz { left: 190px; top: -330px; opacity: 0; transition: opacity 800ms ease; }
+  .z { font: 700 84px/1 "Arial Rounded MT Bold", Nunito, Arial, sans-serif; color: #fff0a0;
+       opacity: 0; animation: zfloat 6s linear infinite; }
+  .z2 { animation-delay: 2s; } .z3 { animation-delay: 4s; }
+
+  /* ========== 状态 ========== */
+  .sleep #pose    { transform: translateY(70px) rotate(-10deg); }
+  .sleep #halo    { opacity: .3; animation-duration: 6s; }
+  .sleep .eyeOpen { transform: scaleY(.06); opacity: 0; }
+  .sleep #closed  { opacity: 1; }
+  .sleep .blinker { animation: none; }
+  .sleep .cheek   { opacity: .45; }
+  .sleep #mSmile  { opacity: 0; }
+  .sleep #mSleep  { opacity: 1; animation: mouthBreath 6s ease-in-out infinite; }
+  .sleep #bubble  { opacity: 1; animation: bubble 6s ease-in-out infinite; }
+  .sleep #zzz     { opacity: 1; }
+  .sleep #breath  { animation: breathDeep 6s ease-in-out infinite; }
+  html:not(.sleep) .z { animation: none; }
+
+  .drowsy #halo     { opacity: .5; }
+  .drowsy .eyeOpen  { transform: scaleY(.5); transform-origin: 50% 75%; }
+  .drowsy .lid      { opacity: 1; }
+  .drowsy #bl .lid  { transform: rotate(-9deg); }
+  .drowsy #br .lid  { transform: rotate(9deg); }
+  .drowsy .blinker  { animation: drowsyEyes 9s ease-in-out infinite; }
+  .drowsy #nod      { animation: nod 9s ease-in-out infinite; }
+  .drowsy #mSmile   { opacity: 0; }
+  .drowsy #mOpenT   { opacity: 1; transform: none; }
+  .drowsy #mOpenA   { animation: yawn 9s ease-in-out infinite; }
+  .drowsy #breath   { animation-duration: 5.2s; }
+
+  .idle #look { animation: look 13s ease-in-out infinite; }
+
+  .listening #pose    { transform: scale(1.05); }
+  .listening #halo    { opacity: .85; }
+  .listening .eyeOpen { transform: scaleY(1.1); }
+  .listening .cheek   { opacity: .45; }
+  .listening #mSmile  { opacity: 0; }
+  .listening #mOpenT  { opacity: 1; transform: scale(.55,.5); }
+  .listening .brow    { opacity: .8; transform: translateY(-16px); }
+  .listening .ring    { animation: ring 2.4s ease-out infinite; }
+  .listening .ring2   { animation-delay: .8s; }
+  .listening .ring3   { animation-delay: 1.6s; }
+
+  .thinking #pose    { transform: rotate(7deg); }
+  .thinking #halo    { opacity: .8; }
+  .thinking #eyes    { transform: translate(36px, -36px); }
+  .thinking .eyeOpen { transform: scaleY(.85); }
+  .thinking .brow    { opacity: .85; }
+  .thinking #browR   { transform: translateY(-20px) rotate(-8deg); }
+  .thinking #mSmile  { transform: translate(34px, 8px) scale(.5) rotate(-12deg); }
+  .thinking #dots    { opacity: 1; }
+  html:not(.thinking) #dotSpin, html:not(.thinking) .dot { animation: none; }
+
+  .speaking #halo    { opacity: .85; animation: haloTalk .3s ease-in-out infinite alternate; }
+  .speaking .cheek   { opacity: .45; }
+  .speaking #mSmile  { opacity: 0; }
+  .speaking #mOpenT  { opacity: 1; transform: none; }
+  .speaking #mOpenA  { animation: talk 1.2s ease-in-out infinite; }
+
+  .moving #hop { animation: hop .44s ease-in-out infinite; }
+  .waking #hop { animation: wake 1.1s ease-out 1; }
+
+  /* 开机动画进行期间：先藏起小黄球，直到 5.75s 破壳化形那一刻再亮出 */
+  html.boot-hide #roam { opacity: 0 !important; pointer-events: none; }
+  html.boot-hide #cap  { opacity: 0 !important; }
+  html.boot-pop #hop   { animation: bootBallPop .88s cubic-bezier(.16,1,.3,1) 1; }
+
+  /* 拍摄专用：丝滑渐暗熄屏（无显示器“无信号”弹窗）与徽章期间藏球 */
+  html.fadeoff #roam  { opacity: 0 !important; transition: opacity 2.5s ease-in-out !important; pointer-events: none; }
+  html.fadeoff #cap   { opacity: 0 !important; }
+  html.blackout #roam { opacity: 0 !important; transition: none !important; pointer-events: none; }
+  html.blackout #cap  { opacity: 0 !important; }
+  html.badge-hide #roam { opacity: 0 !important; transition: opacity .35s ease !important; pointer-events: none; }
+  html.badge-hide #cap  { opacity: 0 !important; }
+  html.sleep-in #roam { transition: opacity 1.3s ease-in-out !important; }
+
+  /* 拍摄倒计时轻提示（仅等待间隔显示，开拍前 5 秒自动彻底消失） */
+  #cue { left: 90px; top: 1756px; width: 900px; text-align: center; display: none; pointer-events: none;
+         font: 500 28px/1.35 "Noto Sans CJK SC", "Ubuntu Mono", sans-serif; letter-spacing: 2px;
+         color: rgba(255,232,168,.55); }
+  #cue.show { display: block; }
+  #cue span { display: inline-block; padding: 10px 28px; border-radius: 999px;
+              background: rgba(255,217,74,.08); border: 1px solid rgba(255,217,74,.22); }
+
+  /* ==========================================================================
+     画面 19：家庭认证 · 纯语音隐私友好版 金色徽章动画（约 6.0s，纯 transform/opacity）
+     ========================================================================== */
+  #badge { left: 0; top: 0; width: 1080px; height: 1920px; display: none; pointer-events: none; overflow: hidden; }
+  #badge.active { display: block; }
+  #badge * { box-sizing: border-box; }
+
+  #gCenter { left: 540px; top: 720px; }
+  #gGlow { left: -460px; top: -460px; width: 920px; height: 920px; border-radius: 50%; opacity: 0;
+           background: radial-gradient(circle closest-side,
+             rgba(255,244,184,.52) 0%, rgba(255,217,74,.26) 34%,
+             rgba(246,168,33,.08) 62%, rgba(246,168,33,0) 100%); }
+  #badge.play #gGlow { animation: gGlowAnim 5.85s ease-in-out 0s forwards; }
+
+  .gWave { left: -270px; top: -270px; width: 540px; height: 540px; border-radius: 50%; opacity: 0;
+           border: 5px solid rgba(255,224,112,.92); }
+  .gWave2 { border-width: 2.5px; border-color: rgba(255,255,255,.78); }
+  #badge.play #gWave1 { animation: gWaveOut 1.15s cubic-bezier(.16,1,.3,1) .16s forwards; }
+  #badge.play #gWave2 { animation: gWaveOut 1.3s cubic-bezier(.16,1,.3,1) .28s forwards; }
+
+  #gSealWrap { left: 0; top: 0; opacity: 0; }
+  #badge.play #gSealWrap { animation: gStampDrop 5.55s cubic-bezier(.16,1,.3,1) 0s forwards; }
+  #gSealOuter { left: -270px; top: -270px; width: 540px; height: 540px; }
+  #badge.play #gSealOuter { animation: bSpinCW 22s linear 0s infinite; }
+  #gSealCore  { left: -230px; top: -230px; width: 460px; height: 460px; }
+
+  /* 徽章扫光（用窄高光条 + 圆遮罩，黑底零方框） */
+  #gShineClip { left: -210px; top: -210px; width: 420px; height: 420px; border-radius: 50%; overflow: hidden; }
+  #gShineBar  { left: -180px; top: -80px; width: 140px; height: 580px; opacity: 0;
+                background: linear-gradient(to right, rgba(255,255,255,0), rgba(255,252,230,.52) 50%, rgba(255,255,255,0));
+                transform: translateX(0) rotate(22deg); }
+  #badge.play #gShineBar { animation: gShineSweep 1.15s cubic-bezier(.4,0,.2,1) 1.05s forwards; }
+
+  #gText { left: 60px; top: 1030px; width: 960px; text-align: center; opacity: 0; }
+  #badge.play #gText { animation: gTextFlow 5.45s cubic-bezier(.16,1,.3,1) .18s forwards; }
+  #gPill { position: relative !important; display: inline-block; padding: 12px 34px 12px 42px; border-radius: 999px;
+           border: 2.5px solid rgba(255,217,74,.88); background: rgba(255,217,74,.14);
+           font: 700 34px/1.2 "Noto Sans CJK SC", "WenQuanYi Micro Hei", sans-serif;
+           letter-spacing: 8px; color: #ffe580; text-shadow: 0 0 18px rgba(255,204,64,.45); }
+  #gHero { position: relative !important; margin-top: 32px;
+           font: 900 84px/1.22 "Noto Sans CJK SC", "WenQuanYi Micro Hei", sans-serif;
+           letter-spacing: 4px; white-space: nowrap; }
+  #gHero .gw { position: static !important; color: #ffffff; text-shadow: 0 0 24px rgba(255,255,255,.32); }
+  #gHero .gg { position: static !important; color: #ffd94a; text-shadow: 0 0 32px rgba(255,200,56,.62); }
+  #gRule { position: relative !important; width: 660px; height: 3px; margin: 28px auto 26px;
+           background: linear-gradient(to right, rgba(255,217,74,0), rgba(255,226,120,.85) 50%, rgba(255,217,74,0)); }
+  #gSpec { position: relative !important;
+           font: 600 25px/1.3 "Ubuntu Mono", Hack, "DejaVu Sans Mono", monospace;
+           letter-spacing: 4px; color: rgba(255,235,176,.82); }
+  #gStars { position: relative !important; margin-top: 18px; text-indent: 14px;
+            font: 700 30px/1 sans-serif; letter-spacing: 14px; color: #ffd94a;
+            text-shadow: 0 0 16px rgba(255,204,64,.55); }
+
+  @keyframes gGlowAnim {
+    0%   { opacity: 0; transform: scale(.3); }
+    12%  { opacity: .95; transform: scale(1.12); }
+    25%  { opacity: .68; transform: scale(.96); }
+    56%  { opacity: .82; transform: scale(1.04); }
+    86%  { opacity: .74; transform: scale(.98); }
+    95%  { opacity: 1; transform: scale(1.18); }
+    100% { opacity: 0; transform: scale(.9); }
+  }
+  @keyframes gWaveOut {
+    0%   { opacity: 0; transform: scale(.5); }
+    10%  { opacity: .95; transform: scale(.65); }
+    100% { opacity: 0; transform: scale(2.25); }
+  }
+  @keyframes gStampDrop {
+    0%   { opacity: 0; transform: scale(2.15) rotate(-14deg); }
+    7%   { opacity: 1; transform: scale(.93) rotate(-3deg); }
+    12%  { opacity: 1; transform: scale(1.03) rotate(-1deg); }
+    16%  { opacity: 1; transform: scale(1) rotate(0deg); }
+    86%  { opacity: 1; transform: scale(1) rotate(0deg); }
+    94%  { opacity: .65; transform: scale(.72) translateY(110px); }
+    100% { opacity: 0; transform: scale(.35) translateY(140px); }
+  }
+  @keyframes gShineSweep {
+    0%   { opacity: 0; transform: translateX(0) rotate(22deg); }
+    18%  { opacity: 1; }
+    82%  { opacity: 1; }
+    100% { opacity: 0; transform: translateX(660px) rotate(22deg); }
+  }
+  @keyframes gTextFlow {
+    0%   { opacity: 0; transform: translateY(42px) scale(.94); }
+    11%  { opacity: 1; transform: translateY(0) scale(1); }
+    87%  { opacity: 1; transform: translateY(0) scale(1); }
+    100% { opacity: 0; transform: translateY(-24px) scale(.96); }
+  }
+
+  /* ==========================================================================
+     画面 30（S07 压轴 Money Shot）：睡前暖黄发光小字（实机原生渲染，纯 transform/opacity）
+     配合小黄球在 (540, 740) 犯困打哈欠 → 闭眼安睡后，在球体正下方柔和浮现
+     ========================================================================== */
+  #nightNote { left: 60px; top: 1228px; width: 960px; text-align: center; display: none; pointer-events: none;
+               font-family: "Noto Sans CJK SC", "WenQuanYi Micro Hei", sans-serif; }
+  #nightNote.active { display: block; }
+  #nightNote * { box-sizing: border-box; }
+  #nnGlow { left: 80px; top: -60px; width: 800px; height: 420px; border-radius: 50%; opacity: 0;
+            background: radial-gradient(ellipse closest-side,
+              rgba(255,212,102,.18) 0%, rgba(255,190,64,.07) 48%, rgba(255,180,40,0) 100%); }
+  #nightNote.play #nnGlow { animation: nnGlowIn 2.6s ease-out .1s forwards, nnBreathe 6s ease-in-out 2.8s infinite; }
+
+  /* 画面 30 专用节奏：犯困→点头→打哈欠压到 6.5s 完整走完一轮，衔接更紧凑 */
+  html.s30-fast .drowsy .blinker,
+  html.s30-fast.drowsy .blinker { animation-duration: 6.5s; }
+  html.s30-fast.drowsy #nod     { animation-duration: 6.5s; }
+  html.s30-fast.drowsy #mOpenA  { animation-duration: 6.5s; }
+
+  #nnEyebrow { position: relative !important; opacity: 0;
+               font-size: 38px; font-weight: 500; line-height: 1.4; letter-spacing: 7px; text-indent: 7px;
+               color: rgba(255,235,176,.82);
+               text-shadow: 0 0 22px rgba(255,204,84,.32); }
+  #nnMoon { position: relative !important; display: inline-block; width: 32px; height: 32px;
+            vertical-align: -5px; margin-right: 14px; }
+  #nightNote.play #nnEyebrow { animation: nnRise 1.2s cubic-bezier(.16,1,.3,1) 0s forwards; }
+
+  #nnRule { position: relative !important; width: 220px; height: 2px; margin: 30px auto 34px; opacity: 0;
+            transform: scaleX(.1);
+            background: linear-gradient(to right, rgba(255,217,102,0), rgba(255,224,130,.75) 50%, rgba(255,217,102,0)); }
+  #nightNote.play #nnRule { animation: nnRuleIn 1.0s cubic-bezier(.16,1,.3,1) .38s forwards; }
+
+  #nnLine1 { position: relative !important; opacity: 0;
+             font-size: 62px; font-weight: 600; line-height: 1.42; letter-spacing: 4px; text-indent: 4px;
+             color: #fff4cf;
+             text-shadow: 0 0 28px rgba(255,210,96,.38), 0 0 8px rgba(255,244,200,.25); }
+  #nightNote.play #nnLine1 { animation: nnRise 1.35s cubic-bezier(.16,1,.3,1) .72s forwards; }
+
+  #nnLine2 { position: relative !important; margin-top: 8px; padding-left: 26px; opacity: 0;
+             font-size: 68px; font-weight: 700; line-height: 1.38; letter-spacing: 6px; text-indent: 6px;
+             color: #ffd95c;
+             text-shadow: 0 0 36px rgba(255,198,64,.56), 0 0 14px rgba(255,238,168,.38); }
+  #nightNote.play #nnLine2 { animation: nnRise 1.45s cubic-bezier(.16,1,.3,1) 1.1s forwards, nnTextBreathe 6s ease-in-out 2.8s infinite; }
+
+  @keyframes nnRise {
+    0%   { opacity: 0; transform: translateY(22px); }
+    100% { opacity: 1; transform: translateY(0); }
+  }
+  @keyframes nnRuleIn {
+    0%   { opacity: 0; transform: scaleX(.1); }
+    100% { opacity: 1; transform: scaleX(1); }
+  }
+  @keyframes nnGlowIn {
+    0%   { opacity: 0; transform: scale(.86); }
+    100% { opacity: 1; transform: scale(1); }
+  }
+  @keyframes nnBreathe {
+    0%, 100% { opacity: .88; transform: scale(1); }
+    50%      { opacity: 1;   transform: scale(1.05); }
+  }
+  @keyframes nnTextBreathe {
+    0%, 100% { opacity: .92; }
+    50%      { opacity: 1; }
+  }
+
+  @keyframes bootBallPop {
+    0%   { transform: scale(.38); }
+    52%  { transform: scale(1.09, .94); }
+    76%  { transform: scale(.97, 1.04); }
+    100% { transform: scale(1, 1); }
+  }
+
+  @keyframes breath     { 0%,100% { transform: scale(1,1); } 50% { transform: scale(1.025,.982); } }
+  @keyframes breathDeep { 0%,100% { transform: translateY(0) scale(1,1); } 45% { transform: translateY(-14px) scale(1.06,1.035); } }
+  @keyframes haloPulse  { 0%,100% { transform: scale(1); } 50% { transform: scale(1.07); } }
+  @keyframes haloTalk   { from { transform: scale(1); } to { transform: scale(1.08); } }
+  @keyframes blink      { 0%,88%,92%,95%,100% { transform: scaleY(1); } 90%,96.5% { transform: scaleY(.08); } }
+  @keyframes look       { 0%,18%,46%,54%,82%,100% { transform: translate(0,0); }
+                          24%,40% { transform: translate(-30px,4px); }
+                          60%,76% { transform: translate(28px,-16px); } }
+  @keyframes drowsyEyes { 0% { transform: scaleY(1); } 52% { transform: scaleY(.45); } 60% { transform: scaleY(.1); }
+                          64% { transform: scaleY(1.7); } 70% { transform: scaleY(1.2); } 76% { transform: scaleY(1); }
+                          81%,90% { transform: scaleY(.08); } 96%,100% { transform: scaleY(1); } }
+  @keyframes nod        { 0%,100% { transform: translateY(0) rotate(0); }
+                          52% { transform: translateY(26px) rotate(-5deg); } 60% { transform: translateY(42px) rotate(-8deg); }
+                          64% { transform: translateY(-14px) rotate(2deg); } 70%,76% { transform: translateY(0) rotate(0); }
+                          84% { transform: translateY(-10px) rotate(3deg); } 92% { transform: translateY(0) rotate(0); } }
+  @keyframes yawn       { 0%,76% { transform: scale(.38,.22); } 84%,90% { transform: scale(1.08,1.35); } 97%,100% { transform: scale(.38,.22); } }
+  @keyframes mouthBreath{ 0%,100% { transform: scale(.75,.7); } 45% { transform: scale(1.1,1.15); } }
+  @keyframes bubble     { 0%,100% { transform: scale(.2); } 45% { transform: scale(1); } 52% { transform: scale(1.04); } }
+  @keyframes zfloat     { 0% { transform: translate(0,0) scale(.6); opacity: 0; } 15% { opacity: .9; }
+                          100% { transform: translate(100px,-280px) scale(1.3); opacity: 0; } }
+  @keyframes ring       { 0% { transform: scale(.95); opacity: .55; } 100% { transform: scale(1.5); opacity: 0; } }
+  @keyframes spin       { to { transform: rotate(360deg); } }
+  @keyframes dotPulse   { 0%,100% { opacity: .35; } 50% { opacity: 1; } }
+  @keyframes talk       { 0%,100% { transform: scaleY(.25); } 12% { transform: scaleY(.85); } 25% { transform: scaleY(.4); }
+                          37% { transform: scaleY(1); } 50% { transform: scaleY(.3); } 62% { transform: scaleY(.75); }
+                          75% { transform: scaleY(.35); } 87% { transform: scaleY(.95); } }
+  @keyframes hop        { 0%,100% { transform: translateY(0) scale(1.04,.96); } 50% { transform: translateY(-48px) scale(.97,1.03); } }
+  @keyframes wake       { 0% { transform: none; } 25% { transform: scale(1.12,.86); }
+                          55% { transform: translateY(-54px) scale(.92,1.1); } 80% { transform: translateY(0) scale(1.04,.96); }
+                          100% { transform: none; } }
+
+  /* ---------- 字幕（对话时：上面是你说的，下面是小黄球流式生成的回答） ---------- */
+  #cap { left: 60px; top: 1010px; width: 960px; height: 860px; display: flex; flex-direction: column;
+         justify-content: flex-start; overflow: hidden; opacity: 0; transition: opacity .5s;
+         font-family: "Noto Sans CJK SC", "WenQuanYi Micro Hei", sans-serif; text-align: center; }
+  #cap.show { opacity: 1; }
+  #capUser { position: static !important; font-size: 46px; line-height: 1.4; color: rgba(255,255,255,.55);
+             margin-bottom: 26px; }
+  #capReply { position: static !important; font-size: 64px; line-height: 1.45; color: #ffe7a0; white-space: pre-wrap;
+              text-shadow: 0 0 24px rgba(255,196,64,.25); }
+  #capReply:empty::after { content: "…"; color: rgba(255,231,160,.5); }
+  .listening #capReply:empty::after { content: "在听…"; font-size: 46px; }
+
+  /* ==========================================================================
+     MirrorAgent 开机启动动画（约 6.6s，纯 transform/opacity 合成器友好）
+     Act 1 (0.0–1.2s) 激光地平线点火 + 全屏镜面光束扫描 + 轨道环展开
+     Act 2 (1.0–2.4s) 镜面几何徽章绘制 + 16 颗流光粒子汇聚核心 + HUD 边框就位
+     Act 3 (2.3–5.2s) 黄金冲击波 + MirrorAgent 逐字破幕亮相 + 镜面倒影 + 高光扫光 + 硬件自检条
+     Act 4 (5.2–6.6s) 轨道环坍缩聚能 → 暖金光球爆发 → 丝滑破壳化身为小黄球
+     ========================================================================== */
+  #boot { left: 0; top: 0; width: 1080px; height: 1920px; display: none; pointer-events: none; overflow: hidden; }
+  #boot.active { display: block; }
+  #boot * { box-sizing: border-box; }
+
+  /* HUD 边角框与极简角标 */
+  #bHud { left: 86px; top: 240px; width: 908px; height: 1400px; opacity: 0; }
+  #boot.play #bHud { animation: bHudAnim 5.6s cubic-bezier(.16,1,.3,1) .55s both; }
+  .bCorner { width: 54px; height: 54px; border-color: rgba(255,217,74,.78); border-style: solid; border-width: 0; }
+  .bTL { left: 0; top: 0; border-top-width: 3px; border-left-width: 3px; }
+  .bTR { right: 0; top: 0; border-top-width: 3px; border-right-width: 3px; }
+  .bBL { left: 0; bottom: 0; border-bottom-width: 3px; border-left-width: 3px; }
+  .bBR { right: 0; bottom: 0; border-bottom-width: 3px; border-right-width: 3px; }
+  .bTag { font: 600 22px/1 "Ubuntu Mono", Hack, "DejaVu Sans Mono", monospace; letter-spacing: 3px;
+          color: rgba(255,226,138,.68); }
+  #bTagTL { left: 22px; top: 20px; }
+  #bTagTR { right: 22px; top: 20px; text-align: right; }
+  #bTagBL { left: 22px; bottom: 20px; }
+  #bTagBR { right: 22px; bottom: 20px; text-align: right; }
+
+  /* 镜面竖向光幕扫描 */
+  #bScan { left: 80px; top: 240px; width: 920px; height: 150px; opacity: 0; }
+  #bScanTail { left: 0; top: 0; width: 920px; height: 146px;
+               background: linear-gradient(to bottom, rgba(255,217,74,0) 0%, rgba(255,217,74,.08) 65%, rgba(255,236,168,.26) 100%); }
+  #bScanLine { left: 0; top: 146px; width: 920px; height: 4px;
+               background: linear-gradient(to right, rgba(255,217,74,0), #ffd94a 18%, #ffffff 50%, #ffd94a 82%, rgba(255,217,74,0)); }
+  #boot.play #bScan { animation: bScanSweep 1.65s cubic-bezier(.4,0,.2,1) .42s both; }
+
+  /* 核心视觉中心：初始在 (540, 720)，收尾时滑向 (540, 860) 与小黄球球心完美重合 */
+  #bCoreGroup { left: 540px; top: 720px; }
+  #boot.play #bCoreGroup { animation: bCoreDrift 6.5s cubic-bezier(.4,0,.2,1) 0s both; }
+
+  /* 预烘焙辐射光晕（无 filter:blur，零重绘） */
+  #bGlow { left: -460px; top: -460px; width: 920px; height: 920px; border-radius: 50%; opacity: 0;
+           background: radial-gradient(circle closest-side,
+             rgba(255,248,196,.55) 0%, rgba(255,217,74,.32) 28%,
+             rgba(246,168,33,.12) 56%, rgba(246,168,33,0) 100%); }
+  #boot.play #bGlow { animation: bGlowAnim 6.5s ease-in-out 0s both; }
+
+  /* 地平线激光点火 */
+  #bFlareWrap { left: 0; top: 0; opacity: 0; }
+  #bFlareSoft { left: -470px; top: -32px; width: 940px; height: 64px; border-radius: 50%;
+                background: radial-gradient(ellipse closest-side, rgba(255,248,200,.85) 0%, rgba(255,204,64,.35) 42%, rgba(255,180,32,0) 100%); }
+  #bFlareHot  { left: -450px; top: -3px; width: 900px; height: 6px; border-radius: 4px;
+                background: linear-gradient(to right, rgba(255,255,255,0), #ffd94a 22%, #ffffff 50%, #ffd94a 78%, rgba(255,255,255,0)); }
+  #bSparkDot  { left: -28px; top: -28px; width: 56px; height: 56px; border-radius: 50%;
+                background: radial-gradient(circle closest-side, #ffffff 0%, #fff4b8 38%, rgba(255,217,74,0) 100%); }
+  #boot.play #bFlareWrap { animation: bFlareAnim 1.15s cubic-bezier(.16,1,.3,1) .15s both; }
+
+  /* 冲击波扩散环（用 forwards + 0% 透明，避免延迟期间提前显示静帧圆） */
+  .bWave { left: -280px; top: -280px; width: 560px; height: 560px; border-radius: 50%; opacity: 0;
+           border: 4px solid rgba(255,232,140,.92); }
+  .bWave2 { border-width: 2.5px; border-color: rgba(255,255,255,.78); }
+  #boot.play #bWave1 { animation: bWaveBurst 1.35s cubic-bezier(.16,1,.3,1) 2.28s forwards; }
+  #boot.play #bWave2 { animation: bWaveBurst 1.45s cubic-bezier(.16,1,.3,1) 2.44s forwards; }
+
+  /* 三层精密轨道环：外层放缩放，内层放匀速旋转 */
+  #bRingsScale { left: 0; top: 0; opacity: 0; }
+  #boot.play #bRingsScale { animation: bRingsMaster 5.3s cubic-bezier(.16,1,.3,1) .68s both; }
+  #bRing1Svg { left: -290px; top: -290px; width: 580px; height: 580px; }
+  #bRing2Svg { left: -225px; top: -225px; width: 450px; height: 450px; }
+  #bRing3Svg { left: -168px; top: -168px; width: 336px; height: 336px; }
+  #boot.play #bRing1Svg { animation: bSpinCW 14s linear .68s infinite; }
+  #boot.play #bRing2Svg { animation: bSpinCCW 9.5s linear .68s infinite; }
+  #boot.play #bRing3Svg { animation: bSpinCW 20s linear .68s infinite; }
+
+  /* 镜面几何徽章（圆角立镜门框 + 建筑感 M + AI 星芒核心） */
+  #bEmblem { left: -130px; top: -130px; width: 260px; height: 260px; opacity: 0; }
+  #boot.play #bEmblem { animation: bEmblemWrap 5.0s cubic-bezier(.16,1,.3,1) .95s both; }
+  #bEmblem .bDrawFrame { stroke-dasharray: 660; stroke-dashoffset: 660; }
+  #bEmblem .bDrawM     { stroke-dasharray: 380; stroke-dashoffset: 380; }
+  #bEmblem .bDrawAxis  { stroke-dasharray: 250; stroke-dashoffset: 250; }
+  #bEmblem .bStarCore  { transform-origin: 130px 76px; opacity: 0; }
+  #bEmblem .bFillGlass { opacity: 0; }
+  #boot.play #bEmblem .bDrawFrame { animation: bStrokeDraw 1.05s cubic-bezier(.4,0,.2,1) 1.05s forwards; }
+  #boot.play #bEmblem .bDrawM     { animation: bStrokeDraw .95s cubic-bezier(.22,1,.36,1) 1.42s forwards; }
+  #boot.play #bEmblem .bDrawAxis  { animation: bStrokeDraw .75s ease-out 1.25s forwards; }
+  #boot.play #bEmblem .bStarCore  { animation: bStarPop .9s cubic-bezier(.16,1,.3,1) 2.08s forwards; }
+  #boot.play #bEmblem .bFillGlass { animation: bGlassIn .8s ease-out 2.0s forwards; }
+
+  /* 16 颗汇聚流光粒子（纯 translate + opacity） */
+  #bParts { left: 0; top: 0; }
+  .bPTrack { left: 0; top: 0; }
+  .bDot { left: -5px; top: -5px; width: 10px; height: 10px; border-radius: 50%; opacity: 0;
+          background: radial-gradient(circle closest-side, #ffffff 0%, #ffd94a 55%, rgba(255,217,74,0) 100%); }
+  .bDot.lg { left: -7px; top: -7px; width: 14px; height: 14px; }
+  #boot.play .bDot { animation: bPartIn 1.55s cubic-bezier(.22,.8,.36,1) var(--d, .6s) both; }
+
+  /* 收尾聚能球（与小黄球完全同色系，精准在 (540, 860) 爆发交棒） */
+  #bMorphOrb { left: -320px; top: -320px; width: 640px; height: 640px; border-radius: 50%; opacity: 0;
+               background: radial-gradient(circle farthest-side at 36% 30%, #ffffff 0%, #fff8c4 28%, #ffd94a 64%, #f6a821 100%); }
+  #boot.play #bMorphOrb { animation: bMorphFlash 1.02s cubic-bezier(.16,1,.3,1) 5.20s forwards; }
+
+  /* ========== 主标题区：MirrorAgent + 镜面倒影 + 镜面边沿扫光 + 启动进度条 ========== */
+  #bBrand { left: 40px; top: 1042px; width: 1000px; height: 460px; text-align: center; }
+  #boot.play #bBrand { animation: bBrandExit .54s cubic-bezier(.4,0,1,1) 4.86s forwards; }
+
+  #bEyebrow { left: 0; top: 0; width: 1000px; text-align: center; opacity: 0;
+              font: 600 22px/1 "Ubuntu Mono", Hack, "DejaVu Sans Mono", monospace;
+              letter-spacing: 11px; color: rgba(255,232,162,.82); }
+  #boot.play #bEyebrow { animation: bFadeUp .7s cubic-bezier(.16,1,.3,1) 2.08s forwards; }
+
+  #bTitleBox { left: 0; top: 44px; width: 1000px; height: 148px; overflow: hidden; }
+  #bTitleRow { position: relative !important; display: inline-flex; align-items: baseline; justify-content: center;
+               font: 800 116px/1.18 "Noto Sans Display", Ubuntu, "Noto Sans", "Liberation Sans", sans-serif;
+               letter-spacing: 3px; white-space: nowrap; }
+  #bTitleRow .ch { position: relative !important; display: inline-block; opacity: 0; }
+  #bTitleRow .w  { color: #ffffff; text-shadow: 0 0 28px rgba(255,255,255,.32); }
+  #bTitleRow .g  { color: #ffd94a; text-shadow: 0 0 34px rgba(255,200,56,.58), 0 0 12px rgba(255,244,184,.45); }
+  #boot.play #bTitleRow .ch { animation: bCharRise .72s cubic-bezier(.16,1,.3,1) var(--cd) forwards; }
+
+  /* 镜面分界线 + 棱镜扫光（纯黑底上零灰框，像光划过镜面棱边） */
+  #bSheen { left: 110px; top: 184px; width: 780px; height: 3px; opacity: 0; overflow: hidden;
+            background: linear-gradient(to right, rgba(255,217,74,0), rgba(255,232,148,.42) 25%, rgba(255,255,255,.65) 50%, rgba(255,232,148,.42) 75%, rgba(255,217,74,0)); }
+  #boot.play #bSheen { animation: bEdgeReveal .85s cubic-bezier(.16,1,.3,1) 2.68s forwards; }
+  #bSheenGlint { left: -240px; top: -1px; width: 240px; height: 5px;
+                 background: linear-gradient(to right, rgba(255,255,255,0), #ffffff 50%, rgba(255,255,255,0)); }
+  #boot.play #bSheenGlint { animation: bSheenPass 1.05s cubic-bezier(.4,0,.2,1) 3.10s forwards; }
+
+  /* 镜面倒影（Mirror 的灵魂细节！上下翻转 + 黑渐隐遮罩） */
+  #bReflBox { left: 0; top: 190px; width: 1000px; height: 90px; overflow: hidden; opacity: 0; }
+  #boot.play #bReflBox { animation: bReflIn .85s ease-out 2.52s forwards; }
+  #bReflText { position: relative !important; display: inline-flex; align-items: baseline; justify-content: center;
+               font: 800 116px/1.18 "Noto Sans Display", Ubuntu, "Noto Sans", "Liberation Sans", sans-serif;
+               letter-spacing: 3px; white-space: nowrap;
+               transform: scaleY(-0.56); transform-origin: 50% 16%; opacity: .52; }
+  #bReflText .w { position: static !important; color: #f2f2f2; }
+  #bReflText .g { position: static !important; color: #ffd94a; }
+  #bReflMask { left: 0; top: 0; width: 1000px; height: 90px;
+               background: linear-gradient(to bottom, rgba(0,0,0,.25) 0%, rgba(0,0,0,.85) 60%, #000000 100%); }
+
+  /* 极细光感分割线 + 进度条 + 硬件自检遥测文字 */
+  #bBarTrack { left: 230px; top: 296px; width: 540px; height: 4px; border-radius: 2px;
+               background: rgba(255,224,130,.18); overflow: hidden; opacity: 0; }
+  #boot.play #bBarTrack { animation: bFadeIn .45s ease-out 2.45s forwards; }
+  #bBarFill { left: 0; top: 0; width: 540px; height: 4px; transform-origin: 0 50%; transform: scaleX(0);
+              background: linear-gradient(to right, #f6a821 0%, #ffd94a 72%, #ffffff 100%); }
+  #boot.play #bBarFill { animation: bBarLoad 2.35s cubic-bezier(.25,.6,.2,1) 2.52s forwards; }
+
+  #bStatus { left: 0; top: 324px; width: 1000px; text-align: center; opacity: 0;
+             font: 600 25px/1.3 "Ubuntu Mono", Hack, "DejaVu Sans Mono", monospace;
+             letter-spacing: 4px; color: rgba(255,235,176,.88); }
+  #boot.play #bStatus { animation: bFadeIn .4s ease-out 2.52s forwards; }
+  #bStatus .bTick { color: #ffd94a; }
+
+  /* ========== 开机动画关键帧（全 transform / opacity / stroke-dashoffset） ========== */
+  @keyframes bHudAnim {
+    0%   { opacity: 0; transform: scale(1.05); }
+    16%  { opacity: .88; transform: scale(1); }
+    86%  { opacity: .88; transform: scale(1); }
+    100% { opacity: 0; transform: scale(.97); }
+  }
+  @keyframes bScanSweep {
+    0%   { opacity: 0; transform: translateY(-40px); }
+    12%  { opacity: 1; }
+    84%  { opacity: .85; }
+    100% { opacity: 0; transform: translateY(1340px); }
+  }
+  @keyframes bCoreDrift {
+    0%, 78% { transform: translateY(0); }
+    92%, 100% { transform: translateY(140px); } /* 720 + 140 = 860，精确对齐小黄球 HOME */
+  }
+  @keyframes bGlowAnim {
+    0%   { opacity: 0; transform: scale(.2); }
+    16%  { opacity: .55; transform: scale(.72); }
+    37%  { opacity: .92; transform: scale(1.18); }
+    58%  { opacity: .66; transform: scale(.94); }
+    80%  { opacity: .55; transform: scale(.86); }
+    89%  { opacity: 1; transform: scale(1.25); }
+    100% { opacity: 0; transform: scale(1.08); }
+  }
+  @keyframes bFlareAnim {
+    0%   { opacity: 0; transform: scaleX(.02) scaleY(.4); }
+    18%  { opacity: 1; transform: scaleX(1.05) scaleY(1); }
+    46%  { opacity: 1; transform: scaleX(.92) scaleY(.95); }
+    78%  { opacity: .95; transform: scaleX(.07) scaleY(1.9); }
+    100% { opacity: 0; transform: scaleX(.02) scaleY(.3); }
+  }
+  @keyframes bWaveBurst {
+    0%   { opacity: 0; transform: scale(.38); }
+    6%   { opacity: .92; transform: scale(.46); }
+    100% { opacity: 0; transform: scale(2.35); }
+  }
+  @keyframes bRingsMaster {
+    0%   { opacity: 0; transform: scale(.22); }
+    18%  { opacity: 1; transform: scale(1.04); }
+    26%  { opacity: 1; transform: scale(1); }
+    83%  { opacity: 1; transform: scale(1); }
+    95%  { opacity: .9; transform: scale(.26); }
+    100% { opacity: 0; transform: scale(.12); }
+  }
+  @keyframes bEmblemWrap {
+    0%   { opacity: 0; transform: scale(.82); }
+    14%  { opacity: 1; transform: scale(1); }
+    83%  { opacity: 1; transform: scale(1); }
+    95%  { opacity: .7; transform: scale(.32); }
+    100% { opacity: 0; transform: scale(.12); }
+  }
+  @keyframes bSpinCW  { to { transform: rotate(360deg); } }
+  @keyframes bSpinCCW { to { transform: rotate(-360deg); } }
+  @keyframes bStrokeDraw { to { stroke-dashoffset: 0; } }
+  @keyframes bStarPop {
+    0%   { opacity: 0; transform: scale(.15) rotate(-45deg); }
+    62%  { opacity: 1; transform: scale(1.22) rotate(8deg); }
+    100% { opacity: 1; transform: scale(1) rotate(0deg); }
+  }
+  @keyframes bGlassIn { to { opacity: 1; } }
+  @keyframes bPartIn {
+    0%   { opacity: 0; transform: translateX(var(--r, 380px)) scale(.5); }
+    22%  { opacity: .95; transform: translateX(calc(var(--r, 380px) * .78)) scale(1.08); }
+    82%  { opacity: .88; transform: translateX(72px) scale(.85); }
+    100% { opacity: 0; transform: translateX(8px) scale(.2); }
+  }
+  @keyframes bMorphFlash {
+    0%   { opacity: 0; transform: scale(.14); }
+    38%  { opacity: 1; transform: scale(.62); }
+    54%  { opacity: .95; transform: scale(1.06); }
+    76%  { opacity: .28; transform: scale(1.01); }
+    100% { opacity: 0; transform: scale(1); }
+  }
+  @keyframes bBrandExit {
+    0%   { opacity: 1; transform: translateY(0); }
+    100% { opacity: 0; transform: translateY(-28px); }
+  }
+  @keyframes bFadeUp {
+    0%   { opacity: 0; transform: translateY(20px); }
+    100% { opacity: 1; transform: translateY(0); }
+  }
+  @keyframes bFadeIn {
+    0%   { opacity: 0; }
+    100% { opacity: 1; }
+  }
+  @keyframes bCharRise {
+    0%   { opacity: 0; transform: translateY(68px) scale(.84); }
+    100% { opacity: 1; transform: translateY(0) scale(1); }
+  }
+  @keyframes bEdgeReveal {
+    0%   { opacity: 0; transform: scaleX(.15); }
+    100% { opacity: 1; transform: scaleX(1); }
+  }
+  @keyframes bSheenPass {
+    0%   { opacity: 0; transform: translateX(0); }
+    15%  { opacity: 1; }
+    85%  { opacity: 1; }
+    100% { opacity: 0; transform: translateX(1060px); }
+  }
+  @keyframes bReflIn {
+    0%   { opacity: 0; transform: translateY(-10px); }
+    100% { opacity: 1; transform: translateY(0); }
+  }
+  @keyframes bBarLoad {
+    0%   { transform: scaleX(0); }
+    35%  { transform: scaleX(.38); }
+    68%  { transform: scaleX(.76); }
+    100% { transform: scaleX(1); }
+  }
+</style>
+</head>
+<body>
+<div id="stage">
+ <div id="roam" class="z0 anim"><div id="lean" class="z0 anim">
+  <div id="halo" class="anim"></div>
+  <div class="z0"><div class="ring anim"></div><div class="ring ring2 anim"></div><div class="ring ring3 anim"></div></div>
+
+  <div id="hop" class="z0 anim"><div id="pose" class="z0 anim"><div id="nod" class="z0 anim"><div id="breath" class="z0 anim">
+    <div id="body">
+      <div id="shine"></div>
+      <div id="ckl" class="cheek"></div><div id="ckr" class="cheek"></div>
+      <div id="eyes" class="full anim"><div id="gaze" class="full anim"><div id="look" class="full anim">
+        <div id="bl" class="blinker anim"><div class="eyeOpen anim"></div><div class="lid"></div></div>
+        <div id="br" class="blinker anim"><div class="eyeOpen anim"></div><div class="lid"></div></div>
+        <svg id="closed" viewBox="0 0 280 50"><path d="M16 12 q46 36 92 0 M172 12 q46 36 92 0"
+             fill="none" stroke="#3b230c" stroke-width="16" stroke-linecap="round"/></svg>
+        <svg id="browL" class="brow" viewBox="0 0 96 34"><path d="M10 26 q38 -24 76 0" fill="none" stroke="#3b230c" stroke-width="12" stroke-linecap="round"/></svg>
+        <svg id="browR" class="brow" viewBox="0 0 96 34"><path d="M10 26 q38 -24 76 0" fill="none" stroke="#3b230c" stroke-width="12" stroke-linecap="round"/></svg>
+      </div></div></div>
+      <svg id="mSmile" class="anim" viewBox="0 0 160 70"><path d="M20 16 q60 54 120 0" fill="none" stroke="#3b230c" stroke-width="15" stroke-linecap="round"/></svg>
+      <div id="mOpenT" class="anim"><div id="mOpenA" class="anim"><div id="mOpen"><div id="tongue"></div></div></div></div>
+      <div id="mSleep" class="anim"></div>
+      <div id="bubble" class="anim"></div>
+    </div>
+  </div></div></div></div>
+
+  <div id="dots" class="z0"><div id="dotSpin" class="z0 anim">
+    <div class="dot"             style="width:34px;height:34px;left:-17px;top:-424px"></div>
+    <div class="dot" style="width:26px;height:26px;left:70px;top:-406px;animation-delay:.18s"></div>
+    <div class="dot" style="width:20px;height:20px;left:142px;top:-364px;animation-delay:.36s"></div>
+  </div></div>
+  <div id="zzz"><div class="z anim">z</div><div class="z z2 anim">z</div><div class="z z3 anim">z</div></div>
+ </div></div>
+ <div id="cap"><div id="capUser"></div><div id="capReply"></div></div>
+ <div id="cue"><span id="cueText"></span></div>
+
+ <!-- ==================== 画面 30：压轴 Money Shot 睡前暖黄小字 ==================== -->
+ <div id="nightNote">
+   <div id="nnGlow" class="anim"></div>
+   <div id="nnEyebrow" class="anim"><svg id="nnMoon" viewBox="0 0 32 32"><path d="M22.8 19.6A10.6 10.6 0 0 1 12.4 5.2a11 11 0 1 0 14.4 14.4 10.5 10.5 0 0 1-4 0z" fill="#ffd966"/></svg>夜深了 · 今天辛苦了</div>
+   <div id="nnRule" class="anim"></div>
+   <div id="nnLine1" class="anim">乔同学，该放下电脑</div>
+   <div id="nnLine2" class="anim">去陪老婆了。</div>
+ </div>
+
+ <!-- ==================== 画面 19：家庭认证 · 纯语音隐私友好版 金色徽章 ==================== -->
+ <div id="badge">
+   <div id="gCenter" class="z0">
+     <div id="gGlow" class="anim"></div>
+     <div id="gWave1" class="gWave anim"></div>
+     <div id="gWave2" class="gWave gWave2 anim"></div>
+
+     <div id="gSealWrap" class="z0 anim">
+       <!-- 外圈缓慢旋转的认证齿环 -->
+       <svg id="gSealOuter" class="anim" viewBox="0 0 540 540">
+         <circle cx="270" cy="270" r="248" fill="none" stroke="rgba(255,217,74,.36)" stroke-width="2.5" stroke-dasharray="6 14"/>
+         <circle cx="270" cy="270" r="234" fill="none" stroke="rgba(255,232,148,.62)" stroke-width="3" stroke-dasharray="78 24 14 24"/>
+         <circle cx="270" cy="22"  r="6" fill="#ffd94a"/>
+         <circle cx="270" cy="518" r="6" fill="#ffd94a"/>
+         <circle cx="22"  cy="270" r="6" fill="#fff4c4"/>
+         <circle cx="518" cy="270" r="6" fill="#fff4c4"/>
+       </svg>
+       <!-- 核心金色认证盾牌 + 禁摄像头斜杠 + 纯语音声波对勾 -->
+       <svg id="gSealCore" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 460 460">
+         <defs>
+           <linearGradient id="gGoldRing" x1="0" y1="0" x2="1" y2="1">
+             <stop offset="0%" stop-color="#ffffff"/>
+             <stop offset="38%" stop-color="#ffe57f"/>
+             <stop offset="76%" stop-color="#ffd036"/>
+             <stop offset="100%" stop-color="#e28d12"/>
+           </linearGradient>
+           <radialGradient id="gSealBg" cx="42%" cy="34%" r="68%">
+             <stop offset="0%" stop-color="#3c2a0c"/>
+             <stop offset="55%" stop-color="#1b1306"/>
+             <stop offset="100%" stop-color="#090704"/>
+           </radialGradient>
+         </defs>
+         <!-- 黑金徽章底盘与双金框 -->
+         <circle cx="230" cy="230" r="206" fill="url(#gSealBg)" stroke="url(#gGoldRing)" stroke-width="9"/>
+         <circle cx="230" cy="230" r="186" fill="none" stroke="rgba(255,224,120,.55)" stroke-width="2.5"/>
+         <!-- 顶部弧形英文标签 -->
+         <path id="gArcTop" d="M 88 230 A 142 142 0 0 1 372 230" fill="none"/>
+         <text fill="#ffe68a" font-family="Ubuntu Mono, Hack, monospace" font-size="22" font-weight="700" letter-spacing="5">
+           <textPath href="#gArcTop" xlink:href="#gArcTop" startOffset="50%" text-anchor="middle">★ FAMILY CERTIFIED ★</textPath>
+         </text>
+         <!-- 中心隐私盾牌轮廓 -->
+         <path d="M 230 104 L 326 142 L 326 226 C 326 292 284 338 230 364 C 176 338 134 292 134 226 L 134 142 Z"
+               fill="rgba(255,217,74,.10)" stroke="url(#gGoldRing)" stroke-width="6" stroke-linejoin="round"/>
+         <!-- 盾牌内极简摄像头图标 -->
+         <rect x="174" y="182" width="84" height="58" rx="12" fill="none" stroke="rgba(255,255,255,.88)" stroke-width="6.5"/>
+         <polygon points="258,198 292,182 292,240 258,224" fill="none" stroke="rgba(255,255,255,.88)" stroke-width="6.5" stroke-linejoin="round"/>
+         <circle cx="216" cy="211" r="13" fill="none" stroke="rgba(255,255,255,.72)" stroke-width="4.5"/>
+         <!-- 干脆利落的暖金-绯红斜杠：彻底砍掉摄像头！ -->
+         <line x1="164" y1="262" x2="296" y2="156" stroke="#ff5e4d" stroke-width="12" stroke-linecap="round"/>
+         <line x1="164" y1="262" x2="296" y2="156" stroke="#ffd2c8" stroke-width="3.5" stroke-linecap="round"/>
+         <!-- 下方纯语音声波条（象征纯语音方案） -->
+         <g stroke="#ffd94a" stroke-width="7" stroke-linecap="round">
+           <line x1="184" y1="296" x2="184" y2="306"/>
+           <line x1="202" y1="286" x2="202" y2="316"/>
+           <line x1="220" y1="278" x2="220" y2="324"/>
+           <line x1="238" y1="284" x2="238" y2="318"/>
+           <line x1="256" y1="292" x2="256" y2="310"/>
+           <line x1="274" y1="297" x2="274" y2="305"/>
+         </g>
+         <!-- 右下角金色官方认证对勾章 -->
+         <circle cx="316" cy="306" r="36" fill="#ffd94a" stroke="#181104" stroke-width="7"/>
+         <path d="M 300 306 L 311 318 L 334 294" fill="none" stroke="#2d1a04" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+       </svg>
+       <div id="gShineClip"><div id="gShineBar" class="anim"></div></div>
+     </div>
+   </div>
+
+   <div id="gText" class="anim">
+     <div id="gPill">家庭认证</div>
+     <div id="gHero"><span class="gw">纯语音</span><span class="gg">·隐私友好版</span></div>
+     <div id="gRule"></div>
+     <div id="gSpec">0 CAMERA · 100% VOICE · PRIVACY FIRST</div>
+     <div id="gStars">★ ★ ★ ★ ★</div>
+   </div>
+ </div>
+
+ <!-- ==================== MirrorAgent 开机启动动画覆盖层 ==================== -->
+ <div id="boot">
+   <div id="bHud" class="anim">
+     <div class="bCorner bTL"></div><div class="bCorner bTR"></div>
+     <div class="bCorner bBL"></div><div class="bCorner bBR"></div>
+     <div id="bTagTL" class="bTag">SYS // BOOT</div>
+     <div id="bTagTR" class="bTag">MIRROR OS</div>
+     <div id="bTagBL" class="bTag">NEURAL MEMORY</div>
+     <div id="bTagBR" class="bTag">VOICE · ACTIVE</div>
+   </div>
+
+   <div id="bScan" class="anim">
+     <div id="bScanTail"></div>
+     <div id="bScanLine"></div>
+   </div>
+
+   <div id="bCoreGroup" class="z0 anim">
+     <div id="bGlow" class="anim"></div>
+
+     <div id="bFlareWrap" class="z0 anim">
+       <div id="bFlareSoft"></div>
+       <div id="bFlareHot"></div>
+       <div id="bSparkDot"></div>
+     </div>
+
+     <div id="bWave1" class="bWave anim"></div>
+     <div id="bWave2" class="bWave bWave2 anim"></div>
+
+     <div id="bParts" class="z0"></div>
+
+     <div id="bRingsScale" class="z0 anim">
+       <!-- 外环：精密刻度 + 双对称亮金弧 -->
+       <svg id="bRing1Svg" class="anim" viewBox="0 0 580 580">
+         <circle cx="290" cy="290" r="268" fill="none" stroke="rgba(255,222,120,.26)" stroke-width="2" stroke-dasharray="4 14"/>
+         <circle cx="290" cy="290" r="256" fill="none" stroke="rgba(255,217,74,.22)" stroke-width="1.5"/>
+         <path d="M 104 104 A 263 263 0 0 1 384 44" fill="none" stroke="#ffd94a" stroke-width="4.5" stroke-linecap="round"/>
+         <path d="M 476 476 A 263 263 0 0 1 196 536" fill="none" stroke="#fff4c4" stroke-width="4.5" stroke-linecap="round"/>
+         <circle cx="384" cy="44" r="5.5" fill="#ffffff"/>
+         <circle cx="196" cy="536" r="5.5" fill="#ffd94a"/>
+       </svg>
+       <!-- 中环：反向旋转双弧 + 四向菱形坐标 -->
+       <svg id="bRing2Svg" class="anim" viewBox="0 0 450 450">
+         <circle cx="225" cy="225" r="204" fill="none" stroke="rgba(255,255,255,.32)" stroke-width="2" stroke-dasharray="56 36 14 36"/>
+         <path d="M 78 368 A 204 204 0 0 1 78 82" fill="none" stroke="rgba(255,217,74,.82)" stroke-width="3.5" stroke-linecap="round"/>
+         <path d="M 372 82 A 204 204 0 0 1 372 368" fill="none" stroke="rgba(255,246,204,.72)" stroke-width="3.5" stroke-linecap="round"/>
+         <polygon points="225,13 231,21 225,29 219,21" fill="#ffd94a"/>
+         <polygon points="225,421 231,429 225,437 219,429" fill="#ffd94a"/>
+         <polygon points="13,225 21,219 29,225 21,231" fill="#ffffff"/>
+         <polygon points="421,225 429,219 437,225 429,231" fill="#ffffff"/>
+       </svg>
+       <!-- 内环：柔和暖金内框 -->
+       <svg id="bRing3Svg" class="anim" viewBox="0 0 336 336">
+         <circle cx="168" cy="168" r="154" fill="none" stroke="rgba(255,217,74,.48)" stroke-width="2.5" stroke-dasharray="140 28 32 28"/>
+         <circle cx="168" cy="168" r="142" fill="none" stroke="rgba(255,255,255,.16)" stroke-width="1.5"/>
+       </svg>
+     </div>
+
+     <!-- 镜面几何徽章：立式圆角魔镜轮廓 + 几何 M + AI 神经星芒 -->
+     <svg id="bEmblem" class="anim" viewBox="0 0 260 260">
+       <defs>
+         <linearGradient id="bGoldGrad" x1="0" y1="0" x2="1" y2="1">
+           <stop offset="0%" stop-color="#ffffff"/>
+           <stop offset="45%" stop-color="#ffe57f"/>
+           <stop offset="100%" stop-color="#f6a821"/>
+         </linearGradient>
+         <linearGradient id="bGlassFill" x1="0" y1="0" x2="0.8" y2="1">
+           <stop offset="0%" stop-color="rgba(255,250,224,.18)"/>
+           <stop offset="50%" stop-color="rgba(255,217,74,.05)"/>
+           <stop offset="100%" stop-color="rgba(255,217,74,.14)"/>
+         </linearGradient>
+       </defs>
+       <!-- 镜面玻璃微反光底 -->
+       <rect class="bFillGlass" x="64" y="28" width="132" height="204" rx="28" fill="url(#bGlassFill)"/>
+       <path class="bFillGlass" d="M 78 66 L 116 36 M 78 96 L 144 42" stroke="rgba(255,255,255,.28)" stroke-width="3" stroke-linecap="round"/>
+       <!-- 镜面对称光轴 -->
+       <line class="bDrawAxis" x1="130" y1="12" x2="130" y2="248" stroke="rgba(255,232,148,.28)" stroke-width="1.5" stroke-dasharray="5 7"/>
+       <!-- 圆角立镜外框 -->
+       <rect class="bDrawFrame" x="64" y="28" width="132" height="204" rx="28" fill="none" stroke="url(#bGoldGrad)" stroke-width="5.5" stroke-linejoin="round"/>
+       <!-- 建筑感几何 M -->
+       <path class="bDrawM" d="M 88 184 L 88 106 L 130 148 L 172 106 L 172 184"
+             fill="none" stroke="#ffffff" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+       <!-- AI 四角星芒核心 -->
+       <path class="bStarCore" d="M 130 50 Q 130 76 154 76 Q 130 76 130 102 Q 130 76 106 76 Q 130 76 130 50 Z"
+             fill="#ffd94a"/>
+     </svg>
+
+     <div id="bMorphOrb" class="anim"></div>
+   </div>
+
+   <!-- 品牌主视觉：MirrorAgent + 镜面倒影 + 进度自检 -->
+   <div id="bBrand" class="anim">
+     <div id="bEyebrow" class="anim">AI SMART MIRROR</div>
+     <div id="bTitleBox">
+       <div id="bTitleRow"></div>
+     </div>
+     <div id="bSheen" class="anim"><div id="bSheenGlint" class="anim"></div></div>
+     <div id="bReflBox" class="anim">
+       <div id="bReflText"><span class="w">Mirror</span><span class="g">Agent</span></div>
+       <div id="bReflMask"></div>
+     </div>
+     <div id="bBarTrack" class="anim"><div id="bBarFill" class="anim"></div></div>
+     <div id="bStatus" class="anim"><span class="bTick">▸</span> INITIALIZING AGENT CORE…</div>
+   </div>
+ </div>
+</div>
+
+<script>
+  const $ = id => document.getElementById(id);
+  const stage = $("stage"), roam = $("roam"), lean = $("lean"), gaze = $("gaze"), closed = $("closed");
+  const root = document.documentElement;
+
+  // 等比缩放舞台（1080×1920 设计稿）
+  function fit() {
+    const k = Math.min(innerWidth / 1080, innerHeight / 1920);
+    stage.style.transform = `scale(${k}) translate(-540px, -960px)`;
+  }
+  addEventListener("resize", fit); fit();
+
+  // ---------- 满屏游走 ----------
+  // 球心活动范围：球半径 320，留出放大/跳跃/睡姿下沉的余量，保证球本体不出屏（光晕可以出）
+  const B = { x0: 372, x1: 708, y0: 420, y1: 1440 };
+  const HOME = { x: 540, y: 860 };
+  const TALK = { x: 540, y: 620 };          // 对话时小球往上挪，下面放字幕
+  const HOP = 0.44;
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  let pos = { ...HOME }, roamTimer = 0, moveEnd = 0;
+
+  function moveTo(x, y, dur, hop = false, ease = "cubic-bezier(.45,.05,.3,1)") {
+    const dx = x - pos.x, dy = y - pos.y;
+    roam.style.transition = dur > 0 ? `transform ${dur}s ${ease}` : "none";
+    roam.style.transform = `translate(${x - 540}px, ${y - 900}px)`;
+    pos = { x, y };
+    clearTimeout(moveEnd);
+    if (hop && dur > 0) {
+      root.classList.add("moving");
+      lean.style.transform = `rotate(${clamp(dx / 30, -9, 9)}deg)`;
+      gaze.style.transform = `translate(${clamp(dx / 6, -30, 30)}px, ${clamp(dy / 12, -24, 24)}px)`;
+    } else {
+      root.classList.remove("moving");
+      lean.style.transform = ""; gaze.style.transform = "";
+    }
+    if (dur > 0) {
+      moveEnd = setTimeout(() => {
+        root.classList.remove("moving");
+        lean.style.transform = ""; gaze.style.transform = "";
+      }, dur * 1000);
+    }
+  }
+  function pick(minD, maxD) {
+    for (let i = 0; i < 30; i++) {
+      const t = { x: rnd(B.x0, B.x1), y: rnd(B.y0, B.y1) };
+      const d = Math.hypot(t.x - pos.x, t.y - pos.y);
+      if (d >= minD && d <= maxD) return [t, d];
+    }
+    const t = { x: rnd(B.x0, B.x1), y: rnd(B.y0, B.y1) };
+    return [t, Math.hypot(t.x - pos.x, t.y - pos.y)];
+  }
+  const ROAM = {
+    idle:   () => { const [t, d] = pick(260, 900); const n = Math.max(3, Math.round(d / 240 / HOP));
+                    moveTo(t.x, t.y, n * HOP, true, "linear"); return n * HOP; },
+    drowsy: () => { const [t, d] = pick(120, 420); const s = clamp(d / 45, 4, 10);
+                    moveTo(t.x, t.y, s, false, "ease-in-out"); return s; },
+    sleep:  () => { const [t, d] = pick(80, 320); const s = clamp(d / 16, 8, 20);
+                    moveTo(t.x, t.y, s, false, "ease-in-out"); return s; },
+  };
+  const PAUSE = { idle: [3, 8], drowsy: [8, 16], sleep: [14, 30] };
+  function scheduleRoam(first) {
+    clearTimeout(roamTimer);
+    if (isBooting || isBadging || stillMode) return;
+    const s = root.dataset.state;
+    if (!ROAM[s]) return;
+    const [a, b] = PAUSE[s];
+    roamTimer = setTimeout(() => {
+      if (root.dataset.state !== s || isBooting || isBadging || stillMode) return;
+      const used = ROAM[s]();
+      roamTimer = setTimeout(() => scheduleRoam(), used * 1000);
+    }, (first ? rnd(2, 4) : rnd(a, b)) * 1000);
+  }
+
+  // ---------- 开机启动动画（MirrorAgent） ----------
+  const bootEl = $("boot"), bStatus = $("bStatus"), bTitleRow = $("bTitleRow"), bParts = $("bParts");
+  // 生成逐字标题（Mirror 纯白 + Agent 耀金）
+  "MirrorAgent".split("").forEach((ch, idx) => {
+    const s = document.createElement("span");
+    s.className = "ch " + (idx < 6 ? "w" : "g");
+    s.textContent = ch;
+    s.style.setProperty("--cd", (2.26 + idx * 0.048).toFixed(3) + "s");
+    bTitleRow.appendChild(s);
+  });
+  // 生成 16 颗径向汇聚流光粒子
+  for (let i = 0; i < 16; i++) {
+    const tr = document.createElement("div");
+    tr.className = "bPTrack";
+    tr.style.transform = `rotate(${(i * 22.5 + (i % 2) * 7).toFixed(1)}deg)`;
+    const dot = document.createElement("div");
+    dot.className = "bDot anim" + (i % 3 === 0 ? " lg" : "");
+    dot.style.setProperty("--r", (320 + (i % 4) * 58) + "px");
+    dot.style.setProperty("--d", (0.58 + (i % 6) * 0.14).toFixed(2) + "s");
+    tr.appendChild(dot);
+    bParts.appendChild(tr);
+  }
+
+  let isBooting = false, isBadging = false, stillMode = false, pendingAfterBoot = "idle", bootTimers = [], badgeTimers = [], nightTimers = [];
+  const badgeEl = $("badge"), cueEl = $("cue"), cueTextEl = $("cueText"), nightNoteEl = $("nightNote");
+  const NIGHT_POS = { x: 540, y: 740 };
+  function clearNightTimers() {
+    nightTimers.forEach(clearTimeout);
+    nightTimers = [];
+  }
+  function hideNightNote() {
+    clearNightTimers();
+    root.classList.remove("s30-fast");
+    nightNoteEl.classList.remove("active", "play");
+  }
+  function showNightNote() {
+    nightNoteEl.classList.remove("play");
+    nightNoteEl.classList.add("active");
+    void nightNoteEl.offsetWidth;
+    nightNoteEl.classList.add("play");
+  }
+  function playS30() {
+    if (isBooting) stopBoot();
+    if (isBadging) stopBadge();
+    hideNightNote();
+    setCue("");
+    stillMode = true;
+    clearTimeout(roamTimer);
+    root.classList.remove("off", "fadeoff", "blackout", "sleep-in", "boot-hide", "boot-pop", "badge-hide", "waking");
+    // 0.0s：居中偏上 (540, 740) 进入紧凑犯困态（6.5s 完整走完耷拉眼皮 → 垂头 → 轻醒 → 打哈欠）
+    root.classList.add("s30-fast");
+    setState("drowsy", true);
+    moveTo(NIGHT_POS.x, NIGHT_POS.y, 0.7);
+    // 6.5s：打完哈欠，柔和闭眼进入安睡态（呼吸 + 吹鼻涕泡 + 飘 Zzz，绝不唤醒）
+    nightTimers.push(setTimeout(() => {
+      root.classList.remove("s30-fast");
+      setState("sleep", true);
+      moveTo(NIGHT_POS.x, NIGHT_POS.y, 0.5);
+    }, 6500));
+    // 7.2s：球体正下方缓缓浮现暖黄发光小字（约 9.8s 全部亮稳）
+    nightTimers.push(setTimeout(() => {
+      showNightNote();
+    }, 7200));
+  }
+  function setCue(txt) {
+    if (txt) {
+      cueTextEl.textContent = txt;
+      cueEl.classList.add("show");
+    } else {
+      cueEl.classList.remove("show");
+      cueTextEl.textContent = "";
+    }
+  }
+  function clearBadgeTimers() {
+    badgeTimers.forEach(clearTimeout);
+    badgeTimers = [];
+  }
+  function stopBadge() {
+    clearBadgeTimers();
+    isBadging = false;
+    badgeEl.classList.remove("active", "play");
+    root.classList.remove("badge-hide");
+  }
+  function playBadge() {
+    if (isBooting) stopBoot();
+    clearBadgeTimers();
+    clearTimeout(roamTimer);
+    setCue("");
+    stillMode = false;
+    isBadging = true;
+    root.classList.remove("off", "fadeoff", "blackout", "sleep-in", "boot-hide", "boot-pop", "waking");
+    root.classList.add("badge-hide");
+    // 预先把小黄球摆在正中 HOME 且处于闭眼态，5.35s 徽章散开瞬间无缝“睁眼微笑”！
+    setState("sleep", true);
+    moveTo(HOME.x, HOME.y, 0);
+
+    badgeEl.classList.remove("play");
+    badgeEl.classList.add("active");
+    void badgeEl.offsetWidth;
+    badgeEl.classList.add("play");
+
+    // 5.25s：徽章开始收拢，显露闭眼小黄球
+    badgeTimers.push(setTimeout(() => {
+      root.classList.remove("badge-hide");
+    }, 5250));
+    // 5.60s：小黄球瞬间睁眼、伸懒腰弹性微笑！
+    badgeTimers.push(setTimeout(() => {
+      setState("idle", false);
+    }, 5600));
+    // 6.10s：彻底关闭徽章层（零 CPU 开销）
+    badgeTimers.push(setTimeout(() => {
+      isBadging = false;
+      badgeEl.classList.remove("active", "play");
+    }, 6100));
+  }
+  function clearBootTimers() {
+    bootTimers.forEach(clearTimeout);
+    bootTimers = [];
+  }
+  function stopBoot(nextState) {
+    clearBootTimers();
+    isBooting = false;
+    bootEl.classList.remove("active", "play");
+    root.classList.remove("boot-hide", "boot-pop");
+    if (nextState) setState(nextState);
+  }
+  function playBoot(afterState = "idle") {
+    clearBootTimers();
+    clearTimeout(roamTimer);
+    isBooting = true;
+    pendingAfterBoot = afterState || "idle";
+
+    // 先把小黄球复位到 HOME (540,860) 并隐藏，等 5.8s 聚能爆发时无缝登场
+    setState("idle", true);
+    moveTo(HOME.x, HOME.y, 0);
+    root.classList.remove("off", "boot-pop", "waking");
+    root.classList.add("boot-hide");
+
+    bStatus.innerHTML = '<span class="bTick">▸</span> MEMORY CORE ··· LOADING';
+    bootEl.classList.remove("play");
+    bootEl.classList.add("active");
+    void bootEl.offsetWidth;          // 强制重排，确保可随时重播
+    bootEl.classList.add("play");
+
+    bootTimers.push(setTimeout(() => {
+      bStatus.innerHTML = '<span class="bTick">▸</span> VOICE ENGINE ··· READY';
+    }, 3350));
+    bootTimers.push(setTimeout(() => {
+      bStatus.innerHTML = '<span class="bTick">▸</span> MIRROR AGENT ··· ONLINE';
+    }, 4350));
+    // 5.68s：金色光球膨胀峰值瞬间，显露小黄球并弹性弹出
+    bootTimers.push(setTimeout(() => {
+      root.classList.remove("boot-hide");
+      root.classList.add("boot-pop");
+    }, 5680));
+    // 6.45s：清理开机层，零 CPU 残留，进入正常待命态
+    bootTimers.push(setTimeout(() => {
+      isBooting = false;
+      bootEl.classList.remove("active", "play");
+      root.classList.remove("boot-pop");
+      const target = pendingAfterBoot;
+      if (target && target !== root.dataset.state) {
+        setState(target);
+      } else {
+        scheduleRoam(true);
+      }
+    }, 6450));
+  }
+
+  // ---------- 状态 ----------
+  const STATES = ["off", "sleep", "drowsy", "idle", "listening", "thinking", "speaking"];
+  const RESTING = ["off", "sleep", "drowsy"];
+  const URGENT = ["off", "listening", "thinking", "speaking"];
+  function setState(s, silent = false) {
+    if (!STATES.includes(s)) return;
+    if (isBooting && !silent) {
+      if (URGENT.includes(s)) {
+        stopBoot();
+      } else {
+        pendingAfterBoot = s;
+        return;
+      }
+    }
+    if (!silent) {
+      root.classList.remove("fadeoff", "blackout", "sleep-in");
+    }
+    if (root.dataset.state === s) return;
+    const prev = root.dataset.state;
+    STATES.forEach(x => root.classList.remove(x));
+    root.classList.add(s);
+    root.dataset.state = s;
+    closed.style.opacity = s === "sleep" ? 1 : 0;
+    if (!silent && prev && RESTING.includes(prev) && !RESTING.includes(s)) {   // 醒了：伸个懒腰
+      root.classList.remove("moving", "waking"); void root.offsetWidth;
+      root.classList.add("waking");
+      setTimeout(() => root.classList.remove("waking"), 1150);
+    }
+    if (!silent && !ROAM[s] && s !== "off") moveTo(TALK.x, TALK.y, 0.9);  // 跟人互动时回到中上方
+    if (!silent) scheduleRoam(true);
+  }
+
+  function applySpecialState(raw) {
+    // 拍摄控制扩展指令（不影响任何原有状态：off/sleep/drowsy/idle/listening/thinking/speaking/boot）
+    const isSpecial = raw === "badge" || raw.startsWith("badge ")
+      || raw === "s30" || raw.startsWith("s30 ")
+      || raw === "s30_ready" || raw === "s30_still"
+      || raw.startsWith("cue ")
+      || raw === "fadeoff" || raw === "blackout"
+      || raw === "sleep_still" || raw === "drowsy_center"
+      || raw === "idle_roam" || raw.startsWith("idle_roam ");
+    if (!isSpecial) {
+      hideNightNote();
+      setCue("");
+      stillMode = false;
+      return false;
+    }
+    if (raw === lastSpecialToken) return true;
+    lastSpecialToken = raw;
+
+    if (raw === "badge" || raw.startsWith("badge ")) {
+      hideNightNote();
+      playBadge();
+      return true;
+    }
+    if (raw === "s30" || raw.startsWith("s30 ")) {
+      playS30();
+      return true;
+    }
+    if (raw === "s30_ready") {
+      if (isBooting) stopBoot();
+      if (isBadging) stopBadge();
+      hideNightNote();
+      setCue("");
+      stillMode = true;
+      clearTimeout(roamTimer);
+      root.classList.remove("fadeoff", "blackout", "sleep-in", "off", "badge-hide");
+      setState("idle", true);
+      moveTo(NIGHT_POS.x, NIGHT_POS.y, 0.7);
+      return true;
+    }
+    if (raw === "s30_still") {
+      if (isBooting) stopBoot();
+      if (isBadging) stopBadge();
+      clearNightTimers();
+      setCue("");
+      stillMode = true;
+      clearTimeout(roamTimer);
+      root.classList.remove("fadeoff", "blackout", "sleep-in", "off", "badge-hide", "waking");
+      setState("sleep", true);
+      moveTo(NIGHT_POS.x, NIGHT_POS.y, 0);
+      showNightNote();
+      return true;
+    }
+    if (raw.startsWith("cue ")) {
+      hideNightNote();
+      // 格式：cue black|提示文案  或  cue idle|提示文案  或  cue s30|提示文案
+      const body = raw.slice(4);
+      const sep = body.indexOf("|");
+      const mode = sep >= 0 ? body.slice(0, sep).trim() : "black";
+      const text = sep >= 0 ? body.slice(sep + 1).trim() : body.trim();
+      if (isBooting) stopBoot();
+      if (isBadging) stopBadge();
+      stillMode = true;
+      clearTimeout(roamTimer);
+      if (mode === "black") {
+        root.classList.remove("sleep-in", "fadeoff");
+        root.classList.add("blackout");
+      } else if (mode === "s30") {
+        root.classList.remove("blackout", "fadeoff", "sleep-in");
+        setState("idle", true);
+        moveTo(NIGHT_POS.x, NIGHT_POS.y, 0.6);
+      } else {
+        root.classList.remove("blackout", "fadeoff", "sleep-in");
+        setState("idle", true);
+        moveTo(HOME.x, HOME.y, 0.6);
+      }
+      setCue(text);
+      return true;
+    }
+    hideNightNote();
+    setCue("");
+    if (raw === "fadeoff") {
+      if (isBooting) stopBoot();
+      if (isBadging) stopBadge();
+      stillMode = true;
+      clearTimeout(roamTimer);
+      root.classList.remove("blackout", "sleep-in");
+      root.classList.add("fadeoff");
+      return true;
+    }
+    if (raw === "blackout") {
+      if (isBooting) stopBoot();
+      if (isBadging) stopBadge();
+      stillMode = true;
+      clearTimeout(roamTimer);
+      root.classList.remove("fadeoff", "sleep-in");
+      root.classList.add("blackout");
+      return true;
+    }
+    if (raw === "sleep_still") {
+      if (isBooting) stopBoot();
+      if (isBadging) stopBadge();
+      stillMode = true;
+      clearTimeout(roamTimer);
+      const wasHidden = root.classList.contains("fadeoff") || root.classList.contains("blackout") || root.dataset.state === "off";
+      setState("sleep", true);
+      moveTo(HOME.x, HOME.y, wasHidden ? 0 : 0.9);
+      root.classList.remove("off", "waking", "moving");
+      if (wasHidden) {
+        root.classList.add("sleep-in");
+        void root.offsetWidth;
+      }
+      root.classList.remove("fadeoff", "blackout");
+      return true;
+    }
+    if (raw === "drowsy_center") {
+      if (isBooting) stopBoot();
+      if (isBadging) stopBadge();
+      stillMode = true;
+      clearTimeout(roamTimer);
+      root.classList.remove("fadeoff", "blackout", "sleep-in", "off");
+      setState("drowsy", true);
+      moveTo(HOME.x, HOME.y, 0.8);
+      return true;
+    }
+    if (raw === "idle_roam" || raw.startsWith("idle_roam ")) {
+      if (isBooting) stopBoot();
+      if (isBadging) stopBadge();
+      stillMode = false;
+      root.classList.remove("fadeoff", "blackout", "sleep-in", "off");
+      setState("idle", true);
+      clearTimeout(roamTimer);
+      // 主动立刻欢快蹦跶两趟，保证镜头 20 10 秒内拍到满屏蹦跳+眨眼！
+      roamTimer = setTimeout(() => {
+        if (root.dataset.state !== "idle" || isBooting || isBadging) return;
+        const used = ROAM.idle();
+        roamTimer = setTimeout(() => {
+          if (root.dataset.state !== "idle" || isBooting || isBadging) return;
+          const used2 = ROAM.idle();
+          roamTimer = setTimeout(() => scheduleRoam(), used2 * 1000);
+        }, (used + 1.4) * 1000);
+      }, 550);
+      return true;
+    }
+    return false;
+  }
+
+  let lastSpecialToken = "";
+
+  const params = new URLSearchParams(location.search);
+  const qs = params.get("state");
+  const noBoot = params.get("noboot") === "1";
+
+  if (qs === "boot") {
+    playBoot("idle");
+  } else if (qs === "badge") {
+    playBadge();
+  } else if (qs) {
+    if (!applySpecialState(qs)) setState(qs);
+  } else if (noBoot) {
+    setState("idle");
+  } else {
+    // 开机自启：先保持黑屏等待全屏就绪（最多等 1.6s），就绪后立即播放 MirrorAgent 启动动画
+    root.classList.add("boot-hide");
+    setState("idle", true);
+    moveTo(HOME.x, HOME.y, 0);
+    const tLoad = Date.now();
+    function waitReadyAndBoot() {
+      const fullPortrait = innerWidth >= 1000 && innerHeight >= 1800;
+      const elapsed = Date.now() - tLoad;
+      if (fullPortrait && elapsed >= 250) {
+        playBoot("idle");
+      } else if (elapsed >= 1500) {
+        playBoot("idle");
+      } else {
+        setTimeout(waitReadyAndBoot, 100);
+      }
+    }
+    waitReadyAndBoot();
+  }
+
+  // 键盘演示：0 关 1 小睡 2 犯困 3 待命 4 在听 5 在想 6 在说 ｜ b 或 7 开机动画 ｜ 8 隐私认证徽章 ｜ 9 画面30睡前彩蛋
+  addEventListener("keydown", e => {
+    if (e.key === "b" || e.key === "B" || e.key === "7") { hideNightNote(); playBoot("idle"); return; }
+    if (e.key === "8") { hideNightNote(); playBadge(); return; }
+    if (e.key === "9") { playS30(); return; }
+    const i = +e.key;
+    if (STATES[i]) {
+      if (isBooting) stopBoot();
+      if (isBadging) stopBadge();
+      hideNightNote();
+      stillMode = false;
+      setState(STATES[i]);
+    }
+  });
+
+  if (!qs && location.protocol.startsWith("http")) {
+    let lastBootToken = "";
+    setInterval(async () => {
+      try {
+        const r = await fetch("state?t=" + Date.now(), { cache: "no-store" });
+        if (!r.ok) return;
+        const raw = (await r.text()).trim();
+        if (raw === "boot" || raw.startsWith("boot ")) {
+          if (raw !== lastBootToken) {
+            lastBootToken = raw;
+            if (isBadging) stopBadge();
+            hideNightNote();
+            setCue("");
+            playBoot("idle");
+          }
+          return;
+        }
+        lastBootToken = "";
+        if (applySpecialState(raw)) return;
+        lastSpecialToken = "";
+        if (isBadging && URGENT.includes(raw)) stopBadge();
+        if (!isBadging) setState(raw);
+      } catch (e) {}
+    }, 300);
+
+    // 字幕：对话中 150ms 拉一次，平时 1 秒
+    const cap = $("cap"), capUser = $("capUser"), capReply = $("capReply");
+    const TALKING = ["listening", "thinking", "speaking"];
+    let capSeq = -1;
+    async function pollCap() {
+      try {
+        const r = await fetch("caption.json?t=" + Date.now(), { cache: "no-store" });
+        if (r.ok) {
+          const c = await r.json();
+          const show = c.show && root.dataset.state !== "off" && !isBooting && !isBadging
+                       && !root.classList.contains("fadeoff") && !root.classList.contains("blackout");
+          cap.classList.toggle("show", !!show);
+          if (c.seq !== capSeq || capUser.textContent !== (c.user ? (c.who || "你") + "：" + c.user : "")) {
+            capSeq = c.seq;
+            capUser.textContent = c.user ? (c.who || "你") + "：" + c.user : "";
+          }
+          if (capReply.textContent !== c.reply) capReply.textContent = c.reply;
+          capReply.style.fontSize = c.reply.length > 90 ? "50px" : c.reply.length > 55 ? "56px" : "64px";
+        }
+      } catch (e) {}
+      setTimeout(pollCap, TALKING.includes(root.dataset.state) || cap.classList.contains("show") ? 150 : 1000);
+    }
+    pollCap();
+  }
+</script>
+</body>
+</html>

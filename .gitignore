@@ -1,0 +1,32 @@
+# Secrets & personal memory
+.env
+agent/MEMORY.md
+
+# Runtime state, logs & caches
+*.log
+*.log.*
+agent/conversations/
+agent/memory_history/
+agent/schedules.json
+agent/schedules_done.jsonl
+agent/dream_state.json
+agent/weather_cache.json
+agent/.seeded_*
+face/state
+face/state.tmp
+face/poke
+face/mute_until
+face/caption.json
+morning/
+
+# Local model weights (download separately)
+vad/
+kws/
+asr/
+
+# Python & OS
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+.DS_Store

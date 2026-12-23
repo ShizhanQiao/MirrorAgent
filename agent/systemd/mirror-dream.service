@@ -1,0 +1,9 @@
+[Unit]
+Description=Mirror dream: 每天整理魔镜长期记忆 MEMORY.md
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/mirror/venv/bin/python %h/mirror/agent/dream.py
+TimeoutStartSec=3600
+Nice=10
